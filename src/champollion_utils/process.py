@@ -97,6 +97,14 @@ def start_profiling(
             )
         return boot.ensure_profiling_from_env(stage=stage)
     pythonpath_before = os.environ.get("PYTHONPATH")
+    try:
+        import psutil  # noqa: F401  (lazy: only a profiled root script needs it)
+    except ImportError:
+        profiling_logger.warning(
+            "profiling disabled: psutil cannot be imported (needed by the process-tree sampler)"
+        )
+        _drop_profiling_env(pythonpath_before)
+        return False
     if profile_dir is not None:
         path = Path(profile_dir).absolute()
         problem = _profile_dir_problem(path)
@@ -112,4 +120,8 @@ def start_profiling(
     active = profiling.ensure_profiling_from_env(stage=stage)
     if not active:
         _drop_profiling_env(pythonpath_before)
+    else:
+        from champollion_utils.profiling.tree import ensure_tree_sampler
+
+        ensure_tree_sampler()
     return active
