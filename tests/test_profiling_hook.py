@@ -36,6 +36,7 @@ import types
 from pathlib import Path
 
 import pytest
+from profiling_test_helpers import run_script, write_driver
 
 from champollion_utils import process
 from champollion_utils.script_builder import ScriptBuilder
@@ -141,11 +142,7 @@ def _script_builder_driver(
         .replace("RETURN_CODE", str(return_code))
         .replace("RUN_BODY", body)
     )
-    driver_dir = tmp_path / "driver"
-    driver_dir.mkdir(exist_ok=True)
-    driver = driver_dir / "demo_script.py"
-    driver.write_text(source)
-    return driver
+    return write_driver(tmp_path, source)
 
 
 def _plain_script(tmp_path: Path, name: str, source: str) -> Path:
@@ -164,16 +161,7 @@ def _run(
     timeout: float = 120,
     args: tuple[str, ...] = (),
 ):
-    cwd.mkdir(exist_ok=True)
-    return subprocess.run(
-        [sys.executable, str(script), *args],
-        cwd=cwd,
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=timeout,
-        check=False,
-    )
+    return run_script(script, env, cwd, args=args, timeout=timeout)
 
 
 def _sidecar_paths(profile_dir: Path) -> list[Path]:
