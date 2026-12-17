@@ -58,6 +58,11 @@ DRIVER = textwrap.dedent(
 
         def run(self):
             print({marker!r}, flush=True)
+            if CONFIG.get("probe_capture"):
+                capture = self.run_log_capture
+                print("CAPTURE-IN-RUN=" + str(capture.log_path), flush=True)
+                if CONFIG.get("probe_move_to"):
+                    capture.move_to(CONFIG["probe_move_to"])
             if CONFIG["run"] == "raise":
                 raise RuntimeError("boom-runlog")
             return int(CONFIG["run"])
@@ -75,11 +80,13 @@ DRIVER = textwrap.dedent(
 
     sys.argv = ["demo", *SCRIPT_ARGS]
     script = DemoScript()
+    print("CAPTURE-BEFORE=" + repr(script.run_log_capture), flush=True)
     try:
         code = script.main()
     except RuntimeError as error:
         print("MAIN-RAISED=" + str(error), flush=True)
         sys.exit(0)
+    print("CAPTURE-AFTER=" + repr(script.run_log_capture), flush=True)
     print("ARGS-LOG=" + repr(getattr(script.args, "log", "<missing>")), flush=True)
     print("MAIN-RETURNED=" + str(code), flush=True)
     """
@@ -280,3 +287,35 @@ def test_main_with_log_footer_exit_code_is_one_when_run_raises(tmp_path):
     assert re.search(r"^exit code: 1$", _footer(log_path.read_text()), re.MULTILINE), (
         log_path.read_text()
     )
+
+
+# REQ-LOGDEFAULT-BDRABCZUK-89DE036B24CF
+def test_run_log_capture_is_active_capture_during_run_and_none_after(tmp_path):
+    workdir = _workdir(tmp_path)
+    log_path = tmp_path / "run.log"
+    moved = tmp_path / "moved" / "final.log"
+    result = _run_driver(
+        tmp_path,
+        workdir,
+        ["--log", str(log_path)],
+        probe_capture=True,
+        probe_move_to=str(moved),
+    )
+
+    assert "MAIN-RETURNED=0" in result.stdout, _describe(result)
+    assert "CAPTURE-BEFORE=None" in result.stdout, _describe(result)
+    assert f"CAPTURE-IN-RUN={log_path}" in result.stdout, _describe(result)
+    assert "CAPTURE-AFTER=None" in result.stdout, _describe(result)
+    assert not log_path.exists(), _describe(result)
+    text = moved.read_text()
+    assert RUN_MARKER in text, text
+    assert END_OF_RUN in text, text
+
+
+# REQ-LOGDEFAULT-BDRABCZUK-89DE036B24CF
+def test_run_log_capture_is_none_without_log(tmp_path):
+    workdir = _workdir(tmp_path)
+    result = _run_driver(tmp_path, workdir, [], probe_capture=False)
+
+    assert "CAPTURE-BEFORE=None" in result.stdout, _describe(result)
+    assert "CAPTURE-AFTER=None" in result.stdout, _describe(result)

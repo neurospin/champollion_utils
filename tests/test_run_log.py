@@ -12,6 +12,7 @@ under tmp_path whose parent directories do not exist yet. Every test restores fd
 afterwards, even when the capture under test fails.
 """
 
+import errno
 import io
 import logging
 import os
@@ -387,3 +388,128 @@ def test_footer_notes_an_fd_still_held_by_a_child(log_path, monkeypatch):
         )
     finally:
         child.wait()
+
+
+# TASK-LOGDEFAULT-BDRABCZUK-EF18B1DEB52E: RunLogCapture.move_to(path), mid-run.
+
+
+@pytest.fixture
+def new_log_path(tmp_path):
+    """Target of move_to; its parent directories do not exist yet."""
+    return str(tmp_path / "final" / "deeper" / "run.log")
+
+
+def _raise_exdev(*_args, **_kwargs):
+    raise OSError(errno.EXDEV, "Invalid cross-device link")
+
+
+# REQ-LOGDEFAULT-BDRABCZUK-6DF42475DB73
+def test_move_to_relocates_log_with_content_so_far(log_path, new_log_path):
+    with RunLogCapture(log_path) as capture:
+        print("before-move-marker")
+        sys.stdout.flush()
+        os.write(1, b"fd-before-move-marker\n")
+        time.sleep(0.3)
+        capture.move_to(new_log_path)
+        assert capture.log_path == new_log_path
+        assert not exists(log_path)
+        lines = _log_lines(new_log_path)
+        assert lines[0] == "==== champollion run log ===="
+        assert lines.count("before-move-marker") == 1
+        assert lines.count("fd-before-move-marker") == 1
+    assert not exists(log_path)
+
+
+# REQ-LOGDEFAULT-BDRABCZUK-068BFDA55BB4
+def test_move_to_appends_later_lines_and_footer_to_new_file(log_path, new_log_path):
+    with RunLogCapture(log_path) as capture:
+        print("early-marker")
+        time.sleep(0.3)
+        capture.move_to(new_log_path)
+        print("late-marker")
+        subprocess.run(_child("print('late-child-marker')"), check=True)
+        capture.exit_code = 4
+    lines = _log_lines(new_log_path)
+    assert lines.count("early-marker") == 1
+    assert lines.count("late-marker") == 1
+    assert lines.count("late-child-marker") == 1
+    assert lines.count("==== end of run ====") == 1
+    assert lines.index("early-marker") < lines.index("late-marker")
+    assert "exit code: 4" in lines
+    assert not exists(log_path)
+
+
+# REQ-LOGDEFAULT-BDRABCZUK-068BFDA55BB4
+def test_move_to_during_concurrent_child_output_loses_and_duplicates_no_line(
+    log_path, new_log_path, capfd
+):
+    count = 3000
+    code = (
+        "import sys, time\n"
+        f"for i in range({count}):\n"
+        "    print('line-%05d' % i, flush=True)\n"
+        "    if i % 50 == 0:\n"
+        "        time.sleep(0.002)\n"
+    )
+    with RunLogCapture(log_path) as capture:
+        child = subprocess.Popen(_child(code))
+        time.sleep(0.2)
+        capture.move_to(new_log_path)
+        child.wait(timeout=60)
+    lines = [line for line in _log_lines(new_log_path) if line.startswith("line-")]
+    assert lines == [f"line-{i:05d}" for i in range(count)]
+    assert not exists(log_path)
+
+
+# REQ-LOGDEFAULT-BDRABCZUK-C7A3E87302AF
+def test_move_to_across_filesystems_copies_then_removes_old_file(
+    log_path, new_log_path, monkeypatch
+):
+    monkeypatch.setattr(os, "rename", _raise_exdev)
+    monkeypatch.setattr(os, "replace", _raise_exdev)
+    with RunLogCapture(log_path) as capture:
+        print("early-xdev-marker")
+        time.sleep(0.3)
+        capture.move_to(new_log_path)
+        assert capture.log_path == new_log_path
+        assert not exists(log_path)
+        print("late-xdev-marker")
+    lines = _log_lines(new_log_path)
+    assert lines.count("==== champollion run log ====") == 1
+    assert lines.count("early-xdev-marker") == 1
+    assert lines.count("late-xdev-marker") == 1
+    assert lines.count("==== end of run ====") == 1
+    assert not exists(log_path)
+
+
+# REQ-LOGDEFAULT-BDRABCZUK-19C9308D2237
+def test_move_to_failure_keeps_old_path_and_raises(log_path, tmp_path, monkeypatch):
+    blocker = tmp_path / "blocker"
+    blocker.write_text("a file, not a directory")
+    bad_path = str(blocker / "run.log")
+    monkeypatch.setattr(os, "rename", _raise_exdev)
+    monkeypatch.setattr(os, "replace", _raise_exdev)
+    with RunLogCapture(log_path) as capture:
+        print("kept-before-marker")
+        time.sleep(0.3)
+        with pytest.raises(OSError):
+            capture.move_to(bad_path)
+        assert capture.log_path == log_path
+        print("kept-after-marker")
+    lines = _log_lines(log_path)
+    assert lines.count("kept-before-marker") == 1
+    assert lines.count("kept-after-marker") == 1
+    assert lines.count("==== end of run ====") == 1
+    assert not exists(bad_path)
+
+
+# REQ-LOGDEFAULT-BDRABCZUK-AF04F2105F10
+def test_move_to_outside_active_capture_raises_runtime_error(log_path, new_log_path):
+    capture = RunLogCapture(log_path)
+    with pytest.raises(RuntimeError):
+        capture.move_to(new_log_path)
+    with capture:
+        pass
+    with pytest.raises(RuntimeError):
+        capture.move_to(new_log_path)
+    assert not exists(new_log_path)

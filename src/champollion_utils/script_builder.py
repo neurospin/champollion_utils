@@ -59,6 +59,7 @@ class ScriptBuilder(ABC):
         self._add_log_option()
         self._add_profile_options()
         self.args = None
+        self._run_log_capture: RunLogCapture | None = None
 
     def _create_parser(self) -> argparse.ArgumentParser:
         """Create the argument parser."""
@@ -285,6 +286,11 @@ class ScriptBuilder(ABC):
         self.args.log = path
         return path
 
+    @property
+    def run_log_capture(self) -> RunLogCapture | None:
+        """The active RunLogCapture of main() (None without --log, before main() and after the capture)."""
+        return self._run_log_capture
+
     def before_run(self) -> None:
         """Called by main() after build/print_args, before run(). Override to add pre-run logic."""
 
@@ -318,11 +324,15 @@ class ScriptBuilder(ABC):
             with segment:
                 exit_code = self.run()
         else:
-            with RunLogCapture(log_path) as capture:
-                self.print_args()
-                self.before_run()
-                with segment:
-                    exit_code = self.run()
-                capture.exit_code = _footer_exit_code(exit_code)
+            try:
+                with RunLogCapture(log_path) as capture:
+                    self._run_log_capture = capture
+                    self.print_args()
+                    self.before_run()
+                    with segment:
+                        exit_code = self.run()
+                    capture.exit_code = _footer_exit_code(exit_code)
+            finally:
+                self._run_log_capture = None
         self.after_run(success=(exit_code == 0))
         return exit_code
