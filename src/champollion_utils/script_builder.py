@@ -263,9 +263,18 @@ class ScriptBuilder(ABC):
         """Run the script. Must be implemented by subclasses."""
 
     def default_log_path(self) -> str:
-        """Return the run-log path used by a bare --log. Override to choose another path."""
+        """Return <output>/.log/<script>_<stamp>.log for a bare --log; exit 2 without --output.
+
+        Override to choose another path. Never the current working directory.
+        """
+        output = getattr(self.args, "output", None)
+        if not isinstance(output, (str, os.PathLike)) or not os.fspath(output):
+            self.parser.error(
+                f"{RUN_LOG_OPTION} without a path needs an --output value; "
+                f"give {RUN_LOG_OPTION} <PATH>"
+            )
         stamp = datetime.now().astimezone().strftime(RUN_LOG_TIMESTAMP_FORMAT)
-        return join(".", RUN_LOG_DIR, f"{self.script_name}_{stamp}.log")
+        return join(output, RUN_LOG_DIR, f"{self.script_name}_{stamp}.log")
 
     def _resolve_log_path(self) -> str | None:
         """Path of this run's log from args.log (None: no run log), written back to args.log."""

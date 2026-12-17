@@ -8,6 +8,13 @@ REQ-RUNLOG-BDRABCZUK-DD27802F0906 (default path ./.log/<prog>_<YYYYmmdd-HHMMSS>.
 REQ-RUNLOG-BDRABCZUK-6C2C17856A41 (footer exit code is run()'s return value),
 REQ-RUNLOG-BDRABCZUK-89188BE1BF06 (footer exit code 1 when run() raises).
 
+Task: TASK-LOGDEFAULT-BDRABCZUK-EB281E2FA7BF (Defect DEF-LOGDEFAULT-BDRABCZUK-4EBA40E59B80). Requirements:
+REQ-LOGDEFAULT-BDRABCZUK-6BEC306854B7 (bare --log keeps the run log out of the cwd),
+REQ-LOGDEFAULT-BDRABCZUK-5F6B81A178C4 (default path <output>/.log/<prog>_<YYYYmmdd-HHMMSS>.log;
+supersedes REQ-RUNLOG-BDRABCZUK-DD27802F0906),
+REQ-LOGDEFAULT-BDRABCZUK-348F673E3A80 (bare --log without --output value: exit 2, run() not called),
+REQ-LOGDEFAULT-BDRABCZUK-E0EF9B71B577 (bare --log without --output value: stderr names --log <PATH>).
+
 main() redirects file descriptors 1 and 2 when --log is given, so each main()
 scenario runs in a fresh interpreter: the capture and the logging that main()
 sets up never touch the pytest process. The update check is stubbed out in the
@@ -46,6 +53,8 @@ DRIVER = textwrap.dedent(
     class DemoScript(ScriptBuilder):
         def __init__(self):
             super().__init__("demo", "demo script for the --log option")
+            if CONFIG.get("with_output"):
+                self.add_argument("--output", default=None)
 
         def run(self):
             print({marker!r}, flush=True)
@@ -85,6 +94,12 @@ class DemoScript(ScriptBuilder):
         return 0
 
 
+class OutputDemoScript(DemoScript):
+    def __init__(self):
+        super().__init__()
+        self.add_argument("--output", default=None)
+
+
 def _run_driver(tmp_path, workdir, script_args, **config):
     driver = tmp_path / "driver.py"
     driver.write_text(DRIVER)
@@ -113,6 +128,12 @@ def _describe(result):
     return (
         f"exit={result.returncode}\nstdout:\n{result.stdout}\nstderr:\n{result.stderr}"
     )
+
+
+def _exit_status(result):
+    """Status of the script: main()'s return value when it returned, else the process exit code."""
+    match = re.search(r"^MAIN-RETURNED=(-?\d+)$", result.stdout, re.MULTILINE)
+    return int(match.group(1)) if match else result.returncode
 
 
 def _footer(log_text):
@@ -153,30 +174,83 @@ def test_main_with_bare_log_uses_overridden_default_log_path(tmp_path):
 
 
 # REQ-RUNLOG-BDRABCZUK-6D5CCBFB0BB8 (with the base default_log_path)
+# REQ-LOGDEFAULT-BDRABCZUK-5F6B81A178C4
 def test_main_with_bare_log_uses_base_default_log_path(tmp_path):
     workdir = _workdir(tmp_path)
-    result = _run_driver(tmp_path, workdir, ["--log"])
+    output = tmp_path / "derivatives"
+    result = _run_driver(
+        tmp_path, workdir, ["--log", "--output", str(output)], with_output=True
+    )
 
     assert "MAIN-RETURNED=0" in result.stdout, _describe(result)
-    logs = sorted((workdir / ".log").glob("demo_*.log"))
+    logs = sorted((output / ".log").glob("demo_*.log"))
     assert len(logs) == 1, _describe(result)
     assert RUN_MARKER in logs[0].read_text().splitlines(), _describe(result)
 
 
-# REQ-RUNLOG-BDRABCZUK-DD27802F0906
-def test_default_log_path_is_dot_log_prog_timestamp_under_cwd(tmp_path, monkeypatch):
-    monkeypatch.chdir(tmp_path)
+# REQ-LOGDEFAULT-BDRABCZUK-5F6B81A178C4
+def test_default_log_path_is_output_dot_log_prog_timestamp(tmp_path, monkeypatch):
+    workdir = _workdir(tmp_path)
+    monkeypatch.chdir(workdir)
+    output = tmp_path / "derivatives"
+    script = OutputDemoScript()
+    script.args = script.parser.parse_args(["--output", str(output)])
     before = datetime.now().astimezone().replace(microsecond=0)
-    path = DemoScript().default_log_path()
+    path = script.default_log_path()
     after = datetime.now().astimezone()
 
-    assert not os.path.isabs(path), path
-    directory, name = os.path.split(os.path.normpath(path))
-    assert directory == ".log", path
+    directory, name = os.path.split(path)
+    assert directory == os.path.join(str(output), ".log"), path
     match = re.fullmatch(r"demo_(\d{8}-\d{6})\.log", name)
     assert match, path
     stamp = datetime.strptime(match.group(1), "%Y%m%d-%H%M%S").astimezone()
     assert before <= stamp <= after, (path, before, after)
+
+
+# REQ-LOGDEFAULT-BDRABCZUK-6BEC306854B7
+def test_main_with_bare_log_and_output_writes_nothing_in_cwd(tmp_path):
+    workdir = _workdir(tmp_path)
+    output = tmp_path / "derivatives"
+    result = _run_driver(
+        tmp_path, workdir, ["--log", "--output", str(output)], with_output=True
+    )
+
+    assert sorted(p.name for p in workdir.rglob("*")) == [], _describe(result)
+    assert sorted((output / ".log").glob("demo_*.log")), _describe(result)
+
+
+# REQ-LOGDEFAULT-BDRABCZUK-6BEC306854B7
+def test_main_with_bare_log_without_output_writes_nothing_in_cwd(tmp_path):
+    workdir = _workdir(tmp_path)
+    result = _run_driver(tmp_path, workdir, ["--log"])
+
+    assert sorted(p.name for p in workdir.rglob("*")) == [], _describe(result)
+
+
+# REQ-LOGDEFAULT-BDRABCZUK-348F673E3A80 (script without an --output argument)
+def test_main_with_bare_log_without_output_exits_2_without_run(tmp_path):
+    workdir = _workdir(tmp_path)
+    result = _run_driver(tmp_path, workdir, ["--log"])
+
+    assert _exit_status(result) == 2, _describe(result)
+    assert RUN_MARKER not in result.stdout.splitlines(), _describe(result)
+
+
+# REQ-LOGDEFAULT-BDRABCZUK-348F673E3A80 (script with an --output argument left unset)
+def test_main_with_bare_log_and_unset_output_exits_2_without_run(tmp_path):
+    workdir = _workdir(tmp_path)
+    result = _run_driver(tmp_path, workdir, ["--log"], with_output=True)
+
+    assert _exit_status(result) == 2, _describe(result)
+    assert RUN_MARKER not in result.stdout.splitlines(), _describe(result)
+
+
+# REQ-LOGDEFAULT-BDRABCZUK-E0EF9B71B577
+def test_main_with_bare_log_without_output_names_log_path_form_on_stderr(tmp_path):
+    workdir = _workdir(tmp_path)
+    result = _run_driver(tmp_path, workdir, ["--log"])
+
+    assert "--log <PATH>" in result.stderr, _describe(result)
 
 
 # REQ-RUNLOG-BDRABCZUK-6C2C17856A41
