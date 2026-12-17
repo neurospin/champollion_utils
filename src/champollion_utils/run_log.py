@@ -5,9 +5,11 @@ unified-logger records, child processes) is copied line by line into the run-log
 unchanged to where fds 1 and 2 pointed before. The caller chooses the log path.
 """
 
+import errno
 import io
 import os
 import shlex
+import shutil
 import sys
 import threading
 import time
@@ -25,6 +27,13 @@ def _flush_quietly(stream) -> None:
     try:
         stream.flush()
     except (OSError, ValueError, AttributeError):
+        pass
+
+
+def _remove_quietly(path: str) -> None:
+    try:
+        os.remove(path)
+    except OSError:
         pass
 
 
@@ -158,6 +167,44 @@ class RunLogCapture:
         self._orig_sys = ()
         for fd, orig_fd in self._orig_fds.items():
             os.dup2(orig_fd, fd)
+
+    def move_to(self, path: str) -> None:
+        """Move the live run log to ``path`` and keep appending to it there.
+
+        Creates the missing parent directories of ``path``. On one filesystem the file is renamed;
+        across filesystems it is copied, the copy is reopened in append mode and the old file is
+        removed. The log lock is held, so no line is lost or written twice while the readers run.
+
+        Raises:
+            RuntimeError: the capture is not active.
+            OSError: the move failed; the capture keeps its previous path and file.
+        """
+        if not self._active:
+            raise RuntimeError(f"RunLogCapture for {self.log_path} is not active")
+        with self._lock:
+            if self._log_closed or self._log is None:
+                raise OSError(f"run log {self.log_path} is no longer writable")
+            old_path = self.log_path
+            os.makedirs(dirname(path) or ".", exist_ok=True)
+            try:
+                os.rename(old_path, path)  # the open handle follows the renamed inode
+            except OSError as error:
+                if error.errno != errno.EXDEV:
+                    raise
+                self._copy_then_remove(old_path, path)
+            self.log_path = path
+
+    def _copy_then_remove(self, old_path: str, path: str) -> None:
+        """Cross-filesystem move, lock held: copy so far, reopen the copy, drop the old file."""
+        try:
+            shutil.copyfile(old_path, path)
+            new_log = open(path, "ab", buffering=0)  # noqa: SIM115 - kept open for the capture
+        except OSError:
+            _remove_quietly(path)
+            raise
+        old_log, self._log = self._log, new_log
+        old_log.close()
+        _remove_quietly(old_path)
 
     def _append_to_log(self, data: bytes) -> None:
         with self._lock:
