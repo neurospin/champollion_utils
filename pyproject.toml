@@ -29,3 +29,63 @@ parallel = true
 [tool.coverage.report]
 # --cov overrides run.source, so scope the report to the package here.
 include = ["src/champollion_utils/*"]
+
+
+# --------------------------------------------------------------------------- #
+# Pixi: development workspace and conda package
+#
+#   pixi run build-package      build the conda package into dist/
+#   pixi publish --to CHANNEL   build and publish the conda package
+#
+# The conda package takes its name, version and entry point from [project];
+# its conda run-dependencies are declared in [tool.pixi.package.run-dependencies].
+# --------------------------------------------------------------------------- #
+
+[tool.pixi.workspace]
+name = "champollion-utils"
+version = "0.4.3"
+description = "Shared utilities for Champollion projects"
+authors = ["Barthélémy Drabczuk <barthelemy.drabczuk@cea.fr>"]
+channels = ["conda-forge"]
+platforms = ["linux-64", "linux-aarch64", "osx-64"]
+preview = ["pixi-build"]  # required by [tool.pixi.package]
+
+[tool.pixi.dependencies]
+python = ">=3.11"
+hatchling = "*"  # For building the package
+
+[tool.pixi.feature.test.dependencies]
+python = "3.14.*"  # keep the test env on 3.14 (the solver took 3.15 once psutil was added)
+pytest = "*"
+pytest-cov = "*"
+ruff = "*"
+# Profiling tree sampler tests: psutil (sampler), joblib loky and p-tqdm p_map workers
+psutil = "*"
+joblib = "*"
+p-tqdm = "*"
+
+[tool.pixi.feature.test.tasks]
+test = "pytest tests"
+
+[tool.pixi.environments]
+test = ["test"]
+
+[tool.pixi.tasks]
+build-package = { cmd = "pixi publish --target-dir dist", description = "Build the conda package into dist/" }
+
+[tool.pixi.package.build.backend]
+name = "pixi-build-python"
+version = "0.8.*"
+channels = ["conda-forge"]
+
+[tool.pixi.package.build.config]
+noarch = true
+
+[tool.pixi.package.host-dependencies]
+hatchling = "*"
+
+[tool.pixi.package.run-dependencies]
+python = ">=3.11"
+plotly = "*"
+numpy = "*"
+
